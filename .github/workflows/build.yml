@@ -24,6 +24,7 @@ jobs:
             -fobjc-arc \
             -framework Foundation \
             -framework UIKit \
+            -framework CoreGraphics \
             -Wl,-install_name,@executable_path/Frameworks/libTikCollector.dylib \
             tweak/TikCollector.m \
             -o build/libTikCollector.dylib
