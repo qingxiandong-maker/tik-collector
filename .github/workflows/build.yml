@@ -1,0 +1,36 @@
+name: Build TikCollector Dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile libTikCollector.dylib (arm64)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build
+          clang -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -shared \
+            -fobjc-arc \
+            -framework Foundation \
+            -framework UIKit \
+            -Wl,-install_name,@executable_path/Frameworks/libTikCollector.dylib \
+            tweak/TikCollector.m \
+            -o build/libTikCollector.dylib
+          file build/libTikCollector.dylib
+
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libTikCollector
+          path: build/libTikCollector.dylib
