@@ -6,18 +6,82 @@
 static NSString *const kServerURLKey = @"TikCollector_ServerURL";
 static NSString *const kDefaultServerURL = @"http://192.168.1.100:3000";
 
-typedef void (*TTRequestJSONFn)(
+typedef void (*TTRequestJSON9Fn)(
     id, SEL, NSString *, NSDictionary *, NSString *, BOOL,
     NSDictionary *, id, id, BOOL, void (^)(NSError *, id, id)
+);
+
+typedef void (*TTRequestJSON11Fn)(
+    id, SEL, NSString *, NSDictionary *, NSString *, BOOL,
+    NSDictionary *, id, id, BOOL, BOOL, BOOL,
+    void (^)(NSError *, id, id), dispatch_queue_t
 );
 
 @interface TikCollector : NSObject
 @property (nonatomic, assign) BOOL isRunning;
 @property (nonatomic, strong) UIButton *statusButton;
 @property (nonatomic, copy) NSString *serverURL;
+
+@property (nonatomic, copy) NSString *learnedURL;
+@property (nonatomic, copy) NSDictionary *learnedParams;
+@property (nonatomic, copy) NSDictionary *learnedHeaders;
+@property (nonatomic, strong) id learnedReqSerializer;
+@property (nonatomic, strong) id learnedRespSerializer;
+
 + (instancetype)shared;
 - (void)setupUI;
+- (void)installNetworkHook;
 @end
+
+static IMP gOrigReq9IMP = NULL;
+static IMP gOrigReq11IMP = NULL;
+
+static void HookedReq9(
+    id self, SEL _cmd,
+    NSString *url, NSDictionary *params, NSString *method, BOOL needCommon,
+    NSDictionary *headers, id reqSer, id respSer, BOOL autoResume,
+    void (^callback)(NSError *, id, id)
+) {
+    if ([url isKindOfClass:[NSString class]] && [url containsString:@"comment/list"]) {
+        TikCollector *tc = [TikCollector shared];
+        BOOL firstTime = (tc.learnedURL == nil);
+        tc.learnedURL = url;
+        tc.learnedParams = params;
+        tc.learnedHeaders = headers;
+        tc.learnedReqSerializer = reqSer;
+        tc.learnedRespSerializer = respSer;
+        if (firstTime) {
+            [tc logToServer:[NSString stringWithFormat:@"已自动捕获接口: %@", url]];
+        }
+    }
+    if (gOrigReq9IMP) {
+        ((TTRequestJSON9Fn)gOrigReq9IMP)(self, _cmd, url, params, method, needCommon, headers, reqSer, respSer, autoResume, callback);
+    }
+}
+
+static void HookedReq11(
+    id self, SEL _cmd,
+    NSString *url, NSDictionary *params, NSString *method, BOOL needCommon,
+    NSDictionary *headers, id reqSer, id respSer, BOOL autoResume,
+    BOOL verifyReq, BOOL customCookie,
+    void (^callback)(NSError *, id, id), dispatch_queue_t queue
+) {
+    if ([url isKindOfClass:[NSString class]] && [url containsString:@"comment/list"]) {
+        TikCollector *tc = [TikCollector shared];
+        BOOL firstTime = (tc.learnedURL == nil);
+        tc.learnedURL = url;
+        tc.learnedParams = params;
+        tc.learnedHeaders = headers;
+        tc.learnedReqSerializer = reqSer;
+        tc.learnedRespSerializer = respSer;
+        if (firstTime) {
+            [tc logToServer:[NSString stringWithFormat:@"已自动捕获接口11: %@", url]];
+        }
+    }
+    if (gOrigReq11IMP) {
+        ((TTRequestJSON11Fn)gOrigReq11IMP)(self, _cmd, url, params, method, needCommon, headers, reqSer, respSer, autoResume, verifyReq, customCookie, callback, queue);
+    }
+}
 
 @implementation TikCollector
 
@@ -30,6 +94,26 @@ typedef void (*TTRequestJSONFn)(
         instance.serverURL = saved.length > 0 ? saved : kDefaultServerURL;
     });
     return instance;
+}
+
+- (void)installNetworkHook {
+    Class cls = NSClassFromString(@"TTNetworkManager");
+    if (!cls) {
+        [self logToServer:@"Hook失败: 无TTNetworkManager"];
+        return;
+    }
+
+    SEL sel9 = NSSelectorFromString(@"requestForJSONWithResponse:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:callback:");
+    Method m9 = class_getInstanceMethod(cls, sel9);
+    if (m9) {
+        gOrigReq9IMP = method_setImplementation(m9, (IMP)HookedReq9);
+    }
+
+    SEL sel11 = NSSelectorFromString(@"requestForJSONWithResponse:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackQueue:");
+    Method m11 = class_getInstanceMethod(cls, sel11);
+    if (m11) {
+        gOrigReq11IMP = method_setImplementation(m11, (IMP)HookedReq11);
+    }
 }
 
 - (void)logToServer:(NSString *)msg {
@@ -80,7 +164,7 @@ typedef void (*TTRequestJSONFn)(
         if (!win || self.statusButton) return;
 
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.frame = CGRectMake(16, 54, 210, 32);
+        btn.frame = CGRectMake(16, 54, 230, 32);
         btn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.75];
         btn.layer.cornerRadius = 16;
         btn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
@@ -108,8 +192,12 @@ typedef void (*TTRequestJSONFn)(
     UIViewController *rootVC = self.statusButton.window.rootViewController;
     while (rootVC.presentedViewController) rootVC = rootVC.presentedViewController;
 
+    NSString *tip = self.learnedURL
+        ? [NSString stringWithFormat:@"当前后台: %@\n已学习接口: 就绪", self.serverURL]
+        : [NSString stringWithFormat:@"当前后台: %@\n请先点开任意视频评论区一次以学习接口", self.serverURL];
+
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"极简评论采集"
-                                                                   message:[NSString stringWithFormat:@"当前后台: %@", self.serverURL]
+                                                                   message:tip
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = self.serverURL;
@@ -141,6 +229,14 @@ typedef void (*TTRequestJSONFn)(
 - (void)fetchNextTask {
     if (!self.isRunning) return;
 
+    if (!self.learnedURL) {
+        [self logToServer:@"请先手动点开任意评论区一次"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
+            [self fetchNextTask];
+        });
+        return;
+    }
+
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/task", self.serverURL]];
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:8.0];
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
@@ -170,17 +266,6 @@ typedef void (*TTRequestJSONFn)(
 - (void)fetchCommentsForAweme:(NSString *)awemeId cursor:(NSInteger)cursor collected:(NSInteger)collected maxCount:(NSInteger)maxCount {
     if (!self.isRunning) return;
 
-    NSArray *hosts = @[
-        @"https://api22-normal-c-alisg.tiktokv.com",
-        @"https://api22-normal-c-useast1a.tiktokv.com",
-        @"https://api22-normal-c-useast2a.tiktokv.com"
-    ];
-    [self fetchCommentsForAweme:awemeId cursor:cursor collected:collected maxCount:maxCount hosts:hosts hostIndex:0];
-}
-
-- (void)fetchCommentsForAweme:(NSString *)awemeId cursor:(NSInteger)cursor collected:(NSInteger)collected maxCount:(NSInteger)maxCount hosts:(NSArray *)hosts hostIndex:(NSInteger)hostIndex {
-    if (!self.isRunning) return;
-
     id mgr = [self getNetworkManager];
     SEL sel = NSSelectorFromString(@"requestForJSONWithResponse:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:callback:");
     if (!mgr || ![mgr respondsToSelector:sel]) {
@@ -189,28 +274,16 @@ typedef void (*TTRequestJSONFn)(
         return;
     }
 
-    NSString *host = hosts[hostIndex];
-    NSString *apiURL = [NSString stringWithFormat:@"%@/aweme/v2/comment/list/", host];
-    NSDictionary *params = @{
-        @"aweme_id": awemeId,
-        @"cursor": @(cursor).stringValue,
-        @"count": @"20",
-        @"channel_id": @"0",
-        @"insert_ids": @"",
-        @"forward_page_type": @"1",
-        @"user_avatar_shrink": @"64_64"
-    };
+    NSString *apiURL = self.learnedURL;
+    NSMutableDictionary *params = [NSMutableDictionary dictionaryWithDictionary:self.learnedParams ?: @{}];
+    params[@"aweme_id"] = awemeId;
+    params[@"cursor"] = @(cursor).stringValue;
+    params[@"count"] = @"20";
 
-    TTRequestJSONFn fn = (TTRequestJSONFn)objc_msgSend;
-    fn(mgr, sel, apiURL, params, @"GET", YES, nil, nil, nil, YES, ^(NSError *error, id jsonObj, id response) {
+    void (^cb)(NSError *, id, id) = ^(NSError *error, id jsonObj, id response) {
         if (!self.isRunning) return;
 
         if (error || ![jsonObj isKindOfClass:[NSDictionary class]]) {
-            if (hostIndex + 1 < hosts.count) {
-                [self logToServer:[NSString stringWithFormat:@"切换线路(%ld)...", (long)(hostIndex + 2)]];
-                [self fetchCommentsForAweme:awemeId cursor:cursor collected:collected maxCount:maxCount hosts:hosts hostIndex:(hostIndex + 1)];
-                return;
-            }
             [self logToServer:[NSString stringWithFormat:@"请求失败: %@", error.localizedDescription ?: @"格式错误"]];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
                 [self fetchNextTask];
@@ -233,15 +306,32 @@ typedef void (*TTRequestJSONFn)(
 
         if (hasMore && count > 0 && newCollected < maxCount && nextCursor > cursor) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
-                [self fetchCommentsForAweme:awemeId cursor:nextCursor collected:newCollected maxCount:maxCount hosts:hosts hostIndex:hostIndex];
+                [self fetchCommentsForAweme:awemeId cursor:nextCursor collected:newCollected maxCount:maxCount];
             });
         } else {
+            [self markDone:awemeId];
             [self logToServer:[NSString stringWithFormat:@"完成 %@ (%ld条)", awemeId, (long)newCollected]];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
                 [self fetchNextTask];
             });
         }
-    });
+    };
+
+    if (gOrigReq9IMP) {
+        ((TTRequestJSON9Fn)gOrigReq9IMP)(mgr, sel, apiURL, params, @"GET", YES, self.learnedHeaders, self.learnedReqSerializer, self.learnedRespSerializer, YES, cb);
+    } else {
+        ((TTRequestJSON9Fn)objc_msgSend)(mgr, sel, apiURL, params, @"GET", YES, self.learnedHeaders, self.learnedReqSerializer, self.learnedRespSerializer, YES, cb);
+    }
+}
+
+- (void)markDone:(NSString *)awemeId {
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/done", self.serverURL]];
+    if (!url) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"aweme_id": awemeId ?: @""} options:0 error:nil];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req] resume];
 }
 
 - (void)uploadComments:(NSArray *)comments awemeId:(NSString *)awemeId cursor:(NSInteger)cursor {
@@ -268,6 +358,7 @@ typedef void (*TTRequestJSONFn)(
 __attribute__((constructor))
 static void TikCollectorInit(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[TikCollector shared] installNetworkHook];
         [[TikCollector shared] setupUI];
     });
 }
