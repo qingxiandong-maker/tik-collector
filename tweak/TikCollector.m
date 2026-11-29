@@ -170,6 +170,17 @@ typedef void (*TTRequestJSONFn)(
 - (void)fetchCommentsForAweme:(NSString *)awemeId cursor:(NSInteger)cursor collected:(NSInteger)collected maxCount:(NSInteger)maxCount {
     if (!self.isRunning) return;
 
+    NSArray *hosts = @[
+        @"https://api22-normal-c-alisg.tiktokv.com",
+        @"https://api22-normal-c-useast1a.tiktokv.com",
+        @"https://api22-normal-c-useast2a.tiktokv.com"
+    ];
+    [self fetchCommentsForAweme:awemeId cursor:cursor collected:collected maxCount:maxCount hosts:hosts hostIndex:0];
+}
+
+- (void)fetchCommentsForAweme:(NSString *)awemeId cursor:(NSInteger)cursor collected:(NSInteger)collected maxCount:(NSInteger)maxCount hosts:(NSArray *)hosts hostIndex:(NSInteger)hostIndex {
+    if (!self.isRunning) return;
+
     id mgr = [self getNetworkManager];
     SEL sel = NSSelectorFromString(@"requestForJSONWithResponse:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:callback:");
     if (!mgr || ![mgr respondsToSelector:sel]) {
@@ -178,13 +189,16 @@ typedef void (*TTRequestJSONFn)(
         return;
     }
 
-    NSString *apiURL = @"https://api16-normal-c-useast1a.tiktokv.com/aweme/v2/comment/list/";
+    NSString *host = hosts[hostIndex];
+    NSString *apiURL = [NSString stringWithFormat:@"%@/aweme/v2/comment/list/", host];
     NSDictionary *params = @{
         @"aweme_id": awemeId,
         @"cursor": @(cursor).stringValue,
         @"count": @"20",
         @"channel_id": @"0",
-        @"insert_ids": @""
+        @"insert_ids": @"",
+        @"forward_page_type": @"1",
+        @"user_avatar_shrink": @"64_64"
     };
 
     TTRequestJSONFn fn = (TTRequestJSONFn)objc_msgSend;
@@ -192,6 +206,11 @@ typedef void (*TTRequestJSONFn)(
         if (!self.isRunning) return;
 
         if (error || ![jsonObj isKindOfClass:[NSDictionary class]]) {
+            if (hostIndex + 1 < hosts.count) {
+                [self logToServer:[NSString stringWithFormat:@"切换线路(%ld)...", (long)(hostIndex + 2)]];
+                [self fetchCommentsForAweme:awemeId cursor:cursor collected:collected maxCount:maxCount hosts:hosts hostIndex:(hostIndex + 1)];
+                return;
+            }
             [self logToServer:[NSString stringWithFormat:@"请求失败: %@", error.localizedDescription ?: @"格式错误"]];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
                 [self fetchNextTask];
@@ -214,7 +233,7 @@ typedef void (*TTRequestJSONFn)(
 
         if (hasMore && count > 0 && newCollected < maxCount && nextCursor > cursor) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
-                [self fetchCommentsForAweme:awemeId cursor:nextCursor collected:newCollected maxCount:maxCount];
+                [self fetchCommentsForAweme:awemeId cursor:nextCursor collected:newCollected maxCount:maxCount hosts:hosts hostIndex:hostIndex];
             });
         } else {
             [self logToServer:[NSString stringWithFormat:@"完成 %@ (%ld条)", awemeId, (long)newCollected]];
